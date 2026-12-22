@@ -219,6 +219,24 @@ func TestBatch(t *testing.T) {
 }
 
 func TestBatch_Demultiplex(t *testing.T) {
+	t.Run("preserves null positions with deduplicated inputs and errors", func(t *testing.T) {
+		const first = `{"method":"POST","url":"http://product.service","body":{"variables":{"representations":[{"upc":"1","__typename":"Product"}]}}}`
+		const second = `{"method":"POST","url":"http://product.service","body":{"variables":{"representations":[{"upc":"2","__typename":"Product"}]}}}`
+		const responseError = `{"message":"Product lookup returned an error"}`
+		runTestDemultiplex(
+			t,
+			[]string{"null", first, first, "null", second, "null"},
+			newBufPair(`[{"name":"Desk lamp"},{"name":"Notebook"}]`, responseError),
+			[]*resolve.BufPair{
+				newBufPair("null", ""),
+				newBufPair(`{"name":"Desk lamp"}`, responseError),
+				newBufPair(`{"name":"Desk lamp"}`, ""),
+				newBufPair("null", ""),
+				newBufPair(`{"name":"Notebook"}`, ""),
+				newBufPair("null", ""),
+			},
+		)
+	})
 	t.Run("demultiplex uniq inputs", func(t *testing.T) {
 		runTestDemultiplex(
 			t,

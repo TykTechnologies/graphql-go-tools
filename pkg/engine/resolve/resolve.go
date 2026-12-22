@@ -1161,6 +1161,8 @@ func (r *Resolver) addResolveError(ctx *Context, objectBuf *BufPair) {
 func (r *Resolver) resolveObject(ctx *Context, object *Object, data []byte, objectBuf *BufPair) (err error) {
 	if len(object.Path) != 0 {
 		data, _, _, _ = jsonparser.Get(data, object.Path...)
+		ctx.addResponseElements(object.Path)
+		defer ctx.removeResponseLastElements(object.Path)
 
 		if len(data) == 0 || bytes.Equal(data, literal.NULL) {
 			// we will not traverse the children if the object is null
@@ -1174,9 +1176,6 @@ func (r *Resolver) resolveObject(ctx *Context, object *Object, data []byte, obje
 			r.addResolveError(ctx, objectBuf)
 			return errNonNullableFieldValueIsNull
 		}
-
-		ctx.addResponseElements(object.Path)
-		defer ctx.removeResponseLastElements(object.Path)
 	}
 
 	if object.UnescapeResponseJson {

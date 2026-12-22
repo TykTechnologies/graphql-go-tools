@@ -47,8 +47,9 @@ func (b *BatchFactory) CreateBatch(inputs [][]byte) (resolve.DataSourceBatch, er
 	resultedInput := pool.FastBuffer.Get()
 
 	responseMappings, batchSize, err := b.multiplexBatch(resultedInput, inputs)
-	if err != nil {
-		return nil, nil
+	if err != nil || resultedInput.Len() == 0 {
+		pool.FastBuffer.Put(resultedInput)
+		return nil, err
 	}
 
 	return &Batch{
@@ -90,7 +91,7 @@ func (b *BatchFactory) multiplexBatch(out *fastbuffer.FastBuffer, inputs [][]byt
 
 	var (
 		variablesIdx              int
-		skippedInputs             int
+		firstInput                []byte
 		firstRepresentationsStart int
 		firstRepresentationsEnd   int
 	)
@@ -109,7 +110,6 @@ func (b *BatchFactory) multiplexBatch(out *fastbuffer.FastBuffer, inputs [][]byt
 			}
 
 			variablesIdx++
-			skippedInputs++
 			continue
 		}
 		inputVariables, _, representationsOffset, err := jsonparser.Get(inputs[i], representationPath...)
@@ -117,7 +117,8 @@ func (b *BatchFactory) multiplexBatch(out *fastbuffer.FastBuffer, inputs [][]byt
 			return nil, 0, err
 		}
 
-		if i == 0 {
+		if firstInput == nil {
+			firstInput = inputs[i]
 			firstRepresentationsStart = representationsOffset - len(inputVariables)
 			firstRepresentationsEnd = representationsOffset
 		}
@@ -151,14 +152,18 @@ func (b *BatchFactory) multiplexBatch(out *fastbuffer.FastBuffer, inputs [][]byt
 		}
 	}
 
+	if firstInput == nil {
+		return nil, 0, nil
+	}
+
 	variablesBuf.WriteBytes(literal.RBRACK)
 
 	representationJson := variablesBuf.Bytes()
 	representationJsonCopy := make([]byte, len(representationJson))
 	copy(representationJsonCopy, representationJson)
 
-	header := inputs[0][0:firstRepresentationsStart]
-	trailer := inputs[0][firstRepresentationsEnd:]
+	header := firstInput[:firstRepresentationsStart]
+	trailer := firstInput[firstRepresentationsEnd:]
 
 	out.WriteBytes(header)
 	out.WriteBytes(representationJsonCopy)
@@ -168,20 +173,27 @@ func (b *BatchFactory) multiplexBatch(out *fastbuffer.FastBuffer, inputs [][]byt
 }
 
 func (b *Batch) demultiplexBatch(responsePair *resolve.BufPair, responseMappings []inputResponseBufferMappings, resultBufPairs []*resolve.BufPair) (err error) {
+	firstResultIndex := -1
+	for _, mapping := range responseMappings {
+		if mapping.skip {
+			resultBufPairs[mapping.assignedBufferIndices[0]].Data.WriteBytes(literal.NULL)
+		} else if firstResultIndex == -1 {
+			firstResultIndex = mapping.assignedBufferIndices[0]
+		}
+	}
+
 	var outPosition int
 
 	if responsePair.HasData() {
 		_, err = jsonparser.ArrayEach(responsePair.Data.Bytes(), func(value []byte, dataType jsonparser.ValueType, offset int, err error) {
-			if outPosition > len(responseMappings)+1 {
+			for outPosition < len(responseMappings) && responseMappings[outPosition].skip {
+				outPosition++
+			}
+			if outPosition >= len(responseMappings) {
 				return
 			}
 
 			mapping := responseMappings[outPosition]
-			for mapping.skip {
-				resultBufPairs[outPosition].Data.WriteBytes(literal.NULL)
-				outPosition++
-				mapping = responseMappings[outPosition]
-			}
 
 			for _, index := range mapping.assignedBufferIndices {
 				if resultBufPairs[index].Data.Len() != 0 {
@@ -197,8 +209,8 @@ func (b *Batch) demultiplexBatch(responsePair *resolve.BufPair, responseMappings
 		}
 	}
 
-	if responsePair.HasErrors() {
-		resultBufPairs[0].Errors.WriteBytes(responsePair.Errors.Bytes())
+	if responsePair.HasErrors() && firstResultIndex >= 0 {
+		resultBufPairs[firstResultIndex].Errors.WriteBytes(responsePair.Errors.Bytes())
 	}
 
 	return

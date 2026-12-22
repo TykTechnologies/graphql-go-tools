@@ -135,7 +135,7 @@ func (f *Fetcher) FetchBatch(ctx *Context, fetch *BatchFetch, preparedInputs []*
 	}
 
 	batch, err := fetch.BatchFactory.CreateBatch(inputs)
-	if err != nil {
+	if err != nil || batch == nil {
 		return err
 	}
 
